@@ -10,7 +10,7 @@ import { now, uid } from "@/lib/utils";
 import { Badge, Button, Card, Select } from "./ui";
 
 type Row = ManagedBusiness & { createdBy?: string; subscription_expires_at?: string | null; subscription_exempt?: boolean };
-type Draft = { plan: PlanId; status: "active" | "revoked"; subscription_expires_at?: string | null };
+type Draft = { plan: PlanId; status: "active" | "revoked"; subscription_expires_at?: string | null; trial?: boolean };
 
 export function FounderControl({ currentBusinessId }: { currentBusinessId?: string }) {
   const { data, setData } = useApp();
@@ -94,26 +94,39 @@ export function FounderControl({ currentBusinessId }: { currentBusinessId?: stri
     setError("");
     setMessage("");
     const supabase = getSupabaseBrowserClient();
-    if (supabase && row.id !== "current") {
-      const { error: updateError } = await supabase
-        .from("nilestock_businesses")
-        .update({ ...draft, updated_at: new Date().toISOString() })
-        .eq("id", row.id);
-      if (updateError) {
-        setError(updateError.message);
-        setSaving(null);
-        return;
-      }
+    if (!supabase || !row.createdBy) {
+      setError("Connect to the internet and refresh accounts before granting access.");
+      setSaving(null);
+      return;
     }
-    setRows((current) => current.map((item) => (item.id === row.id ? { ...item, ...draft } : item)));
+    if (draft.trial && (row.subscription_exempt || row.status !== "active" || draft.status !== "active" || (row.plan !== "free" && Date.parse(row.subscription_expires_at || "") > Date.now() + 7 * 86400000))) {
+      setError("This account is not eligible for a seven-day trial. Existing longer paid access is preserved.");
+      setSaving(null);
+      return;
+    }
+    const expiry = draft.trial ? new Date(Date.now() + 7 * 86400000).toISOString() : draft.subscription_expires_at;
+    const { data: saved, error: updateError } = await supabase
+      .from("nilestock_businesses")
+      .update({ plan: draft.plan, status: draft.status, subscription_expires_at: expiry, updated_at: new Date().toISOString() })
+      .eq("id", row.id)
+      .select("plan,status,subscription_expires_at")
+      .single();
+    if (updateError || !saved) {
+      setError(updateError?.message || "Access could not be verified.");
+      setSaving(null);
+      return;
+    }
+    const verified: Draft = { plan: saved.plan as PlanId, status: saved.status as Draft["status"], subscription_expires_at: saved.subscription_expires_at };
+    setDrafts(current => ({ ...current, [row.id]: verified }));
+    setRows((current) => current.map((item) => (item.id === row.id ? { ...item, ...verified } : item)));
     setData((current) => ({
       ...current,
       business:
         row.id === currentBusinessId || row.id === "current"
-          ? { ...current.business, plan: draft.plan }
+          ? { ...current.business, plan: verified.plan }
           : current.business,
       managedBusinesses: rows.map((item) =>
-        item.id === row.id ? { ...item, ...draft } : item,
+        item.id === row.id ? { ...item, ...verified } : item,
       ),
       audit: [
         {
@@ -126,7 +139,7 @@ export function FounderControl({ currentBusinessId }: { currentBusinessId?: stri
         ...current.audit,
       ],
     }));
-    setMessage(`${row.name} now has ${draft.plan.toUpperCase()} access.`);
+    setMessage(draft.trial ? `${row.name} has 7 days of free Pro access, until ${new Date(saved.subscription_expires_at).toLocaleString("en-UG", { timeZone: "Africa/Kampala" })} (EAT). Then automatically returns to Free.` : `${row.name} now has ${verified.plan.toUpperCase()} access.`);
     setSaving(null);
   };
 
@@ -176,27 +189,28 @@ export function FounderControl({ currentBusinessId }: { currentBusinessId?: stri
           <tbody>
             {rows.map((row) => {
               const draft = drafts[row.id] || { plan: row.plan, status: row.status, subscription_expires_at: row.subscription_expires_at };
-              const dirty = draft.plan !== row.plan || draft.status !== row.status || draft.subscription_expires_at !== row.subscription_expires_at;
+              const dirty = !!draft.trial || draft.plan !== row.plan || draft.status !== row.status || draft.subscription_expires_at !== row.subscription_expires_at;
+              const trialEligible = !!row.createdBy && !row.subscription_exempt && row.status === "active" && !(row.plan !== "free" && Date.parse(row.subscription_expires_at || "") > Date.now() + 7 * 86400000);
               return (
                 <tr className="border-t border-line" key={row.id}>
                   <td className="px-4 py-4 font-semibold">{row.name}</td>
                   <td className="px-4 py-4">{row.owner}</td>
                   <td className="px-4 py-4">
                     <Select
-                      className="w-36"
-                      value={draft.plan}
-                      onChange={(event) =>
-                        setDrafts((current) => ({
-                          ...current,
-                          [row.id]: { ...draft, plan: event.target.value as PlanId },
-                        }))
-                      }
+                      className="w-48"
+                      value={draft.trial ? "pro_trial" : draft.plan}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setDrafts(current => ({ ...current, [row.id]: value === "pro_trial" ? { ...draft, plan: "pro", trial: true } : { ...draft, plan: value as PlanId, trial: false } }));
+                      }}
                     >
                       <option value="free">Free</option>
                       <option value="starter">Lite</option>
                       <option value="business">Business</option>
                       <option value="pro">Pro</option>
+                      {trialEligible && <option value="pro_trial">Pro · 7 days free</option>}
                     </Select>
+                    {draft.trial && <p className="mt-2 text-xs text-emerald-700">7 days from saving, then Free.</p>}
                   </td>
                   <td className="px-4 py-4">
                     <button
@@ -215,11 +229,11 @@ export function FounderControl({ currentBusinessId }: { currentBusinessId?: stri
                     </button>
                   </td>
                   <td className="px-4 py-4">
-                    {row.subscription_exempt ? <span>Exempt</span> : <div className="grid gap-1"><input aria-label="Subscription expiry" type="date" className="rounded border border-line bg-transparent p-2" value={draft.subscription_expires_at?.slice(0,10) || ""} onChange={e => {const date=e.target.value;setDrafts(current=>({...current,[row.id]:{...draft,subscription_expires_at:date ? new Date(date+"T20:59:59.999Z").toISOString() : null}}));}}/><button type="button" className="text-xs text-emerald-600" onClick={()=>setDrafts(current=>({...current,[row.id]:{...draft,plan:"pro",subscription_expires_at:new Date(Date.now()+7*86400000).toISOString()}}))}>7-day Pro trial</button></div>}
+                    {row.subscription_exempt ? <span>Exempt</span> : draft.trial ? <span className="text-xs">Automatic: 7 days after activation</span> : <div className="grid gap-1"><input aria-label="Subscription expiry" type="date" className="rounded border border-line bg-transparent p-2" value={draft.subscription_expires_at?.slice(0,10) || ""} onChange={e => {const date=e.target.value;setDrafts(current=>({...current,[row.id]:{...draft,subscription_expires_at:date ? new Date(date+"T20:59:59.999Z").toISOString() : null}}));}}/>{row.subscription_expires_at && <span className="text-xs text-muted">{new Date(row.subscription_expires_at).toLocaleString("en-UG", { timeZone: "Africa/Kampala" })} EAT</span>}</div>}
                   </td>
                   <td className="px-4 py-4">
-                    <Button disabled={!dirty || saving === row.id} onClick={() => void save(row)}>
-                      <Save size={15} /> {saving === row.id ? "Saving…" : "Save access"}
+                    <Button disabled={!dirty || !!saving || loading || !row.createdBy} onClick={() => void save(row)}>
+                      <Save size={15} /> {saving === row.id ? "Saving…" : draft.trial ? "Activate free trial" : "Save access"}
                     </Button>
                   </td>
                 </tr>
