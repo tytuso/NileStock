@@ -3040,6 +3040,8 @@ function CustomerRequests({ go }: { go: (p: Page) => void }) {
   const { markDownloaded, labelFor } = useDownloadFeedback();
   const [open, setOpen] = useState(false);
   const requests = data.requests || [];
+  const [requestView, setRequestView] = useState<"open" | "history">("open");
+  const visibleRequests = requests.filter(r => requestView === "open" ? r.status === "open" : r.status !== "open");
   const exportPdf = async () => {
     if (!canExport) {
       go("Billing");
@@ -3094,9 +3096,13 @@ function CustomerRequests({ go }: { go: (p: Page) => void }) {
           <Plus size={16} /> Record request
         </Button>
       </div>
+      <div className="flex flex-wrap gap-2">
+        <Button variant={requestView === "open" ? "primary" : "secondary"} onClick={() => setRequestView("open")}>Open ({requests.filter(r => r.status === "open").length})</Button>
+        <Button variant={requestView === "history" ? "primary" : "secondary"} onClick={() => setRequestView("history")}>History ({requests.filter(r => r.status !== "open").length})</Button>
+      </div>
       <Card>
-        {requests.length ? (
-          requests.map((r) => (
+        {visibleRequests.length ? (
+          visibleRequests.map((r) => (
             <div
               className="flex items-center gap-3 border-b border-line p-4 last:border-0"
               key={r.id}
@@ -3130,8 +3136,8 @@ function CustomerRequests({ go }: { go: (p: Page) => void }) {
           ))
         ) : (
           <Empty
-            title="No missing-product requests"
-            copy="Record products customers asked for but could not find in the shop."
+            title={requestView === "open" ? "No open requests" : "No completed requests"}
+            copy={requestView === "open" ? "Sourced and closed requests appear in History." : "Completed requests will appear here."}
           />
         )}
       </Card>

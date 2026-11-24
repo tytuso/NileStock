@@ -66,7 +66,7 @@ export async function POST(request: Request) {
   const [businessResult, workspaceResult, usageResult] = await Promise.all([
     supabase
       .from("nilestock_businesses")
-      .select("name,plan,status")
+      .select("name,plan,status,subscription_expires_at,subscription_exempt")
       .eq("id", membership.business_id)
       .single(),
     supabase
@@ -84,7 +84,7 @@ export async function POST(request: Request) {
   const workspace = workspaceResult.data;
   if (!business || business.status !== "active")
     return Response.json({ error: "This business is not active." }, { status: 403 });
-  if (business.plan !== "pro")
+  if (business.plan !== "pro" || (!business.subscription_exempt && !(Date.parse(business.subscription_expires_at || "") > Date.now())))
     return Response.json(
       { error: "NileStock AI is available on the Pro plan." },
       { status: 403 },

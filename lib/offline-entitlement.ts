@@ -8,6 +8,7 @@ export type OfflineEntitlement = {
   status: "active" | "revoked";
   verifiedAt: number;
   lastSeenAt?: number;
+  subscriptionExpiresAt?: number | null;
 };
 
 export const entitlementKey = (businessId: string) =>
@@ -27,6 +28,7 @@ export function parseOfflineEntitlement(raw: string | null): OfflineEntitlement 
       plan: value.plan as PlanId,
       status: value.status as "active" | "revoked",
       verifiedAt: Number(value.verifiedAt),
+      subscriptionExpiresAt: value.subscriptionExpiresAt === null ? null : Number.isFinite(value.subscriptionExpiresAt) ? Number(value.subscriptionExpiresAt) : undefined,
       lastSeenAt: Number.isFinite(value.lastSeenAt)
         ? Number(value.lastSeenAt)
         : Number(value.verifiedAt),
@@ -57,10 +59,10 @@ export function resolveOfflineAccess(
       expiresAt: null as number | null,
       reason: "missing" as const,
     };
-  const sourcePlan = entitlement.plan === "free" ? workspacePlan : entitlement.plan;
+  const sourcePlan = entitlement.plan;
   const monotonicNow = Math.max(now, entitlement.lastSeenAt || 0);
-  const expiresAt = entitlement.verifiedAt + OFFLINE_PAID_LEASE_MS;
-  const restricted = entitlement.status !== "active" || monotonicNow > expiresAt;
+  const expiresAt = Math.min(entitlement.verifiedAt + OFFLINE_PAID_LEASE_MS, entitlement.subscriptionExpiresAt ?? Infinity);
+  const restricted = entitlement.status !== "active" || sourcePlan === "free" || monotonicNow >= expiresAt;
   return {
     restricted,
     effectivePlan: restricted ? ("free" as PlanId) : sourcePlan,

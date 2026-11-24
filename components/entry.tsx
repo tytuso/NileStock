@@ -253,9 +253,7 @@ export function Entry() {
             offlineWorkspace.business.plan,
             cachedEntitlement,
           );
-          const runtimeWorkspace = access.restricted
-            ? { ...offlineWorkspace, business: { ...offlineWorkspace.business, plan: access.effectivePlan } }
-            : offlineWorkspace;
+          const runtimeWorkspace = { ...offlineWorkspace, business: { ...offlineWorkspace.business, plan: access.effectivePlan } };
           if (cachedEntitlement)
             localStorage.setItem(
               entitlementKey(cachedBusinessId),
@@ -310,7 +308,7 @@ export function Entry() {
           await Promise.all([
             supabase
               .from("nilestock_businesses")
-              .select("name,plan,status")
+              .select("name,plan,status,subscription_expires_at,subscription_exempt")
               .eq("id", businessId)
               .single(),
             supabase
@@ -340,12 +338,15 @@ export function Entry() {
           return;
         }
         const entitlementVerifiedAt = Date.now();
+        const subscriptionExpiresAt = businessResult.data.subscription_exempt ? null : Date.parse(businessResult.data.subscription_expires_at || "") || 0;
+        if (businessResult.data.plan !== "free" && subscriptionExpiresAt !== null && subscriptionExpiresAt <= entitlementVerifiedAt) businessResult.data.plan = "free";
         localStorage.setItem(
           entitlementKey(String(businessId)),
           JSON.stringify({
             plan: businessResult.data.plan,
             status: businessResult.data.status,
             verifiedAt: entitlementVerifiedAt,
+            subscriptionExpiresAt,
             lastSeenAt: entitlementVerifiedAt,
           }),
         );
@@ -500,7 +501,7 @@ export function Entry() {
           offlineLeaseExpiresAt:
             businessResult.data.plan === "free"
               ? undefined
-              : entitlementVerifiedAt + OFFLINE_PAID_LEASE_MS,
+              : Math.min(entitlementVerifiedAt + OFFLINE_PAID_LEASE_MS, subscriptionExpiresAt ?? Infinity),
         };
         setSession(cloudSession);
         localStorage.setItem("nilestock.session", JSON.stringify(cloudSession));
@@ -563,7 +564,7 @@ export function Entry() {
     const businessId = session.businessId;
     const expiresAt = session.offlineLeaseExpiresAt;
     const timer = window.setTimeout(() => {
-      if (navigator.onLine || Date.now() < expiresAt) return;
+      if (Date.now() < expiresAt) return;
       // Preserve the workspace and restrict paid features in place.
       setData((current) => current.business.plan === "free"
         ? current : { ...current, business: { ...current.business, plan: "free" } });
@@ -577,6 +578,35 @@ export function Entry() {
     }, Math.max(0, expiresAt - Date.now() + 750));
     return () => window.clearTimeout(timer);
   }, [session?.businessId, session?.cloud, session?.offlineLeaseExpiresAt, session?.offlineRestricted, session?.lastVerifiedPlan, setData]);
+  useEffect(() => {
+    if (!session?.cloud || !session.businessId || !cloudReady) return;
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    const businessId = session.businessId;
+    let active = true;
+    const refresh = async () => {
+      if (!navigator.onLine) return;
+      const {data: b, error} = await supabase.from("nilestock_businesses").select("plan,status,subscription_expires_at,subscription_exempt").eq("id", businessId).single();
+      if (!active || error || !b) return;
+      if (b.status === "revoked") { await supabase.auth.signOut(); return; }
+      const verifiedAt = Date.now();
+      const subscriptionExpiresAt = b.subscription_exempt ? null : Date.parse(b.subscription_expires_at || "") || 0;
+      const plan = (subscriptionExpiresAt !== null && subscriptionExpiresAt <= verifiedAt ? "free" : b.plan) as PlanId;
+      const lease = plan === "free" ? undefined : Math.min(verifiedAt + OFFLINE_PAID_LEASE_MS, subscriptionExpiresAt ?? Infinity);
+      localStorage.setItem(entitlementKey(businessId), JSON.stringify({plan,status:b.status,verifiedAt,lastSeenAt:verifiedAt,subscriptionExpiresAt}));
+      setData(current => current.business.plan === plan ? current : {...current,business:{...current.business,plan}});
+      setSession(current => {
+        if (!current || current.businessId !== businessId) return current;
+        const next = {...current,lastVerifiedPlan:plan,offlineRestricted:false,offlineLeaseExpiresAt:lease};
+        localStorage.setItem("nilestock.session",JSON.stringify(next));
+        return next;
+      });
+    };
+    const timer = window.setInterval(() => void refresh(), 30000);
+    const onFocus = () => void refresh();
+    window.addEventListener("focus",onFocus);
+    return () => {active=false;window.clearInterval(timer);window.removeEventListener("focus",onFocus);};
+  }, [session?.cloud, session?.businessId, cloudReady, setData]);
   const pullCloudWorkspace = useCallback(async () => {
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !cloudReady || !session?.cloud || !session.businessId)
@@ -606,7 +636,8 @@ export function Entry() {
       const base = workspaceBaseline.current;
       workspaceRevision.current = revision;
       workspaceBaseline.current = remote;
-      return base ? mergeWorkspaceChanges(base, current, remote) : remote;
+      const merged = base ? mergeWorkspaceChanges(base, current, remote) : remote;
+      return { ...merged, business: { ...merged.business, plan: current.business.plan } };
     });
     return true;
   }, [cloudReady, session?.businessId, session?.cloud, setData]);

@@ -17,6 +17,12 @@ describe("offline paid entitlement lease", () => {
     expect(result.restricted).toBe(true);
     expect(result.effectivePlan).toBe("free");
   });
+  it("ends offline access at the actual paid expiry", () => {
+    expect(resolveOfflineAccess("pro", {plan:"pro",status:"active",verifiedAt:1000,subscriptionExpiresAt:2000},2000).effectivePlan).toBe("free");
+  });
+  it("does not revive a downgraded cached plan", () => {
+    expect(resolveOfflineAccess("pro", {plan:"free",status:"active",verifiedAt:1000},1500).effectivePlan).toBe("free");
+  });
   it("rejects malformed cache data", () => {
     expect(parseOfflineEntitlement('{"plan":"pro"}')).toBeNull();
   });

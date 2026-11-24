@@ -9,8 +9,8 @@ import { useApp } from "@/lib/store";
 import { now, uid } from "@/lib/utils";
 import { Badge, Button, Card, Select } from "./ui";
 
-type Row = ManagedBusiness & { createdBy?: string };
-type Draft = { plan: PlanId; status: "active" | "revoked" };
+type Row = ManagedBusiness & { createdBy?: string; subscription_expires_at?: string | null; subscription_exempt?: boolean };
+type Draft = { plan: PlanId; status: "active" | "revoked"; subscription_expires_at?: string | null };
 
 export function FounderControl({ currentBusinessId }: { currentBusinessId?: string }) {
   const { data, setData } = useApp();
@@ -40,13 +40,13 @@ export function FounderControl({ currentBusinessId }: { currentBusinessId?: stri
     const supabase = getSupabaseBrowserClient();
     if (!supabase) {
       setRows(fallback);
-      setDrafts(Object.fromEntries(fallback.map((row) => [row.id, { plan: row.plan, status: row.status }])));
+      setDrafts(Object.fromEntries(fallback.map((row) => [row.id, { plan: row.plan, status: row.status, subscription_expires_at: row.subscription_expires_at }])));
       setLoading(false);
       return;
     }
     const { data: businesses, error: businessError } = await supabase
       .from("nilestock_businesses")
-      .select("id,name,plan,status,created_at,created_by")
+      .select("id,name,plan,status,created_at,created_by,subscription_expires_at,subscription_exempt")
       .order("created_at", { ascending: false });
     if (businessError) {
       setError(businessError.message);
@@ -67,13 +67,15 @@ export function FounderControl({ currentBusinessId }: { currentBusinessId?: stri
       status: business.status as "active" | "revoked",
       createdAt: business.created_at,
       createdBy: business.created_by,
+      subscription_expires_at: business.subscription_expires_at,
+      subscription_exempt: business.subscription_exempt,
     }));
     setRows(nextRows.length ? nextRows : fallback);
     setDrafts(
       Object.fromEntries(
         (nextRows.length ? nextRows : fallback).map((row) => [
           row.id,
-          { plan: row.plan, status: row.status },
+          { plan: row.plan, status: row.status, subscription_expires_at: row.subscription_expires_at },
         ]),
       ),
     );
@@ -87,7 +89,7 @@ export function FounderControl({ currentBusinessId }: { currentBusinessId?: stri
   }, [currentBusinessId]);
 
   const save = async (row: Row) => {
-    const draft = drafts[row.id] || { plan: row.plan, status: row.status };
+    const draft = drafts[row.id] || { plan: row.plan, status: row.status, subscription_expires_at: row.subscription_expires_at };
     setSaving(row.id);
     setError("");
     setMessage("");
@@ -166,15 +168,15 @@ export function FounderControl({ currentBusinessId }: { currentBusinessId?: stri
         <table className="w-full min-w-[860px] text-left text-sm">
           <thead>
             <tr>
-              {["Business", "Owner", "Plan", "Status", "Save access"].map((label) => (
+              {["Business", "Owner", "Plan", "Status", "Subscription expiry", "Save access"].map((label) => (
                 <th className="px-4 py-3 text-xs text-muted" key={label}>{label}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {rows.map((row) => {
-              const draft = drafts[row.id] || { plan: row.plan, status: row.status };
-              const dirty = draft.plan !== row.plan || draft.status !== row.status;
+              const draft = drafts[row.id] || { plan: row.plan, status: row.status, subscription_expires_at: row.subscription_expires_at };
+              const dirty = draft.plan !== row.plan || draft.status !== row.status || draft.subscription_expires_at !== row.subscription_expires_at;
               return (
                 <tr className="border-t border-line" key={row.id}>
                   <td className="px-4 py-4 font-semibold">{row.name}</td>
@@ -211,6 +213,9 @@ export function FounderControl({ currentBusinessId }: { currentBusinessId?: stri
                     >
                       <Badge tone={draft.status === "active" ? "green" : "red"}>{draft.status}</Badge>
                     </button>
+                  </td>
+                  <td className="px-4 py-4">
+                    {row.subscription_exempt ? <span>Exempt</span> : <div className="grid gap-1"><input aria-label="Subscription expiry" type="date" className="rounded border border-line bg-transparent p-2" value={draft.subscription_expires_at?.slice(0,10) || ""} onChange={e => {const date=e.target.value;setDrafts(current=>({...current,[row.id]:{...draft,subscription_expires_at:date ? new Date(date+"T20:59:59.999Z").toISOString() : null}}));}}/><button type="button" className="text-xs text-emerald-600" onClick={()=>setDrafts(current=>({...current,[row.id]:{...draft,plan:"pro",subscription_expires_at:new Date(Date.now()+7*86400000).toISOString()}}))}>7-day Pro trial</button></div>}
                   </td>
                   <td className="px-4 py-4">
                     <Button disabled={!dirty || saving === row.id} onClick={() => void save(row)}>
