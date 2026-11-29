@@ -34,6 +34,7 @@ import {
 } from "@/lib/camera-permission";
 import type { CameraIssue } from "@/lib/camera-permission";
 import { Button, Card, Field, Input, Modal, Select } from "./ui";
+import { CheckoutCustomerPicker } from "./checkout-customer-picker";
 import { Receipt } from "./receipt";
 
 const CAMERA_KEY = "nilestock.preferred-camera";
@@ -95,7 +96,7 @@ export function POS({
     [query, setQuery] = useState(""),
     [category, setCategory] = useState("All"),
     [discount, setDiscount] = useState(0),
-    [customer, setCustomer] = useState(initialCustomerId || ""),
+    [savedCustomerId, setCustomer] = useState(initialCustomerId || ""),
     [newCustomerName, setNewCustomerName] = useState(""),
     [addingCustomer, setAddingCustomer] = useState(false),
     [payOpen, setPayOpen] = useState(false),
@@ -109,7 +110,8 @@ export function POS({
     [offline, setOffline] = useState(false);
   const assignedShift = data.shifts.find((shift) => shift.status === "open" && shift.staffId === (saleStaffId || signedInStaff?.id));
   const finishing = useRef(false);
-  const newCustomerInput = useRef<HTMLInputElement>(null);
+  const customer = addingCustomer ? "" : savedCustomerId;
+  const customerMissing = addingCustomer ? !newCustomerName.trim() : payment === "Customer Credit" && !customer;
   const initialCustomerUsed = useRef(false);
   useEffect(() => {
     if (initialCustomerId && !initialCustomerUsed.current) {
@@ -216,7 +218,7 @@ export function POS({
   const finish = () => {
     if (finishing.current || !cart.length || !receiptCashier.trim()) return;
     if (payment === "Cash" && paid < calc.total) return;
-    if (payment === "Customer Credit" && !customer && !(addingCustomer && newCustomerName.trim())) return;
+    if (customerMissing) return;
     if (!Number.isFinite(paid) || paid < 0 || (payment === "Customer Credit" && paid > calc.total)) return;
     if (!cart.every(hasValidSalePrice)) return;
     finishing.current = true;
@@ -617,52 +619,24 @@ export function POS({
               </div>
             </>
           )}
-          <Field label={payment === "Customer Credit" ? "Customer (required)" : "Customer (optional)"}>
-            <Select
-              aria-label={payment === "Customer Credit" ? "Customer (required)" : "Customer (optional)"}
-              value={addingCustomer ? "__add_new_customer__" : customer}
-              onChange={(event) => {
-                const selected = event.target.value;
-                if (selected === "__add_new_customer__") {
-                  setCustomer("");
-                  setAddingCustomer(true);
-                  requestAnimationFrame(() => newCustomerInput.current?.focus());
-                } else {
-                  setCustomer(selected);
-                  setAddingCustomer(false);
-                  setNewCustomerName("");
-                }
-                setSaleError("");
-              }}
-            >
-              <option value="">Walk-in customer</option>
-              {data.customers.map((c) => (
-                <option value={c.id} key={c.id}>
-                  {c.name}
-                </option>
-              ))}
-              <option value="__add_new_customer__">+ Add new customer</option>
-            </Select>
-          </Field>
-          {addingCustomer && (
-            <Field label="New customer name">
-              <Input
-                ref={newCustomerInput}
-                aria-label="New customer name"
-                autoComplete="off"
-                maxLength={120}
-                placeholder="Enter the name to appear on the receipt"
-                value={newCustomerName}
-                onChange={(event) => {
-                  setNewCustomerName(event.target.value);
-                  setSaleError("");
-                }}
-              />
-              <p className="mt-1.5 text-xs text-muted">
-                This name will be saved to Customers when you complete the sale.
-              </p>
-            </Field>
-          )}
+          <CheckoutCustomerPicker
+            customers={data.customers}
+            customerId={savedCustomerId}
+            required={payment === "Customer Credit"}
+            adding={addingCustomer}
+            name={newCustomerName}
+            onNew={(name) => {
+              setAddingCustomer(true);
+              setNewCustomerName(name);
+              setSaleError("");
+            }}
+            onSelect={(id) => {
+              setCustomer(id);
+              setAddingCustomer(false);
+              setNewCustomerName("");
+              setSaleError("");
+            }}
+          />
           {canUseCustomerCredit && activeStaff.length > 0 && (
             <Field label="Staff member recording this sale">
               <Select
@@ -699,7 +673,7 @@ export function POS({
             className="h-12 w-full"
             disabled={
               (payment === "Cash" && paid < calc.total) ||
-              (payment === "Customer Credit" && !customer && !(addingCustomer && newCustomerName.trim())) ||
+              customerMissing ||
               !Number.isFinite(paid) || paid < 0 ||
               (payment === "Customer Credit" && paid > calc.total) ||
               !receiptCashier.trim()
